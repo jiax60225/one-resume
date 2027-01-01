@@ -4,7 +4,7 @@ Windows 10/11 x64 的 One 项目托盘工具。支持 Codex CLI 会话监控、�
 
 ## 使用
 
-如有旧版在运行，先右键托盘退出。双击 `target/release/one-resume.exe`。日常使用建议将该单文件复制到固定目录（如 `D:\Apps\OneResume`），再从该目录运行并设置登录启动。悬停托盘图标可查看版本号。需有 One 的本地数据库及系统自带的 winsqlite3.dll。
+如有旧版在运行，先右键托盘退出。双击项目下的 `dist/one-resume.exe`，需要登录启动时从该位置开启。悬停托盘图标可查看版本号。需有 One 的本地数据库及系统自带的 winsqlite3.dll。首次克隆仓库后，请按下方流程生成本地发布版。
 
 - 首页默认最多显示 2 个项目，齿轮菜单可选 1 至 5 个。已选且正在运行的项目排在最前，等待审批、等待输入和额度倒计时仍可见。空闲会话和没有活动任务的项目默认隐藏，点“全部项目”可查看。折叠不改变后台监控范围。
 - 手动点击“刷新”会重新读取 One，显示约 3 秒的“已刷新”或“刷新失败”。不会触发续跑。
@@ -32,8 +32,18 @@ Windows 10/11 x64 的 One 项目托盘工具。支持 Codex CLI 会话监控、�
 
 在齿轮或托盘右键菜单中切换“深色模式”，偏好会保存在本机。选择“登录时启动到托盘”并确认后，当前用户的 Run 启动项会指向本程序并附加 `--tray`，沿用已保存的设置。默认不写入启动项。再次点击可关闭，移动或移除 EXE 前请先关闭此选项。发现其他路径的同名启动项时不会覆盖。
 
-## 构建
+## 构建与本地发布
 
-使用 Windows x64 Rust 稳定版，执行 `cargo test` 和 `cargo build --release`。应用图标由 `build.rs` 从 `assets/one-resume.ico` 嵌入 EXE。Windows GNU 工具链需使用系统 .NET Framework 4 的 x64 `cvtres.exe`。设置进程变量 `ONE_RESUME_CHECK=1` 后测试还会只读查询本机 One 并检查历史中断。
+**从源码生成 EXE**：解压完整源码，退出正在运行的旧版，双击根目录的 `build.bat`。看到 `Build successful` 后，打开 `dist/one-resume.exe` 即可。脚本不会自动启动程序。
+
+首次构建需要 Windows x64 Rust 稳定版，可通过 [rustup](https://rustup.rs/) 安装。默认 MSVC 工具链需要 Visual Studio C++ 构建工具和 Windows SDK；GNU 工具链需要 .NET Framework 4 的 x64 `cvtres.exe` 来嵌入图标。脚本优先使用 PATH 中的 Cargo，找不到时尝试本机的 `D:\dev\one-resume-rust`，不修改系统环境变量。首次下载缺少的依赖需要联网。
+
+命令行可执行 `.\build.bat --no-pause` 跳过结束时的按键等待。脚本按 `Cargo.lock` 运行 `cargo test --locked` 和 `cargo build --release --locked`，将构建结果复制到临时文件，核对 SHA-256 后再更新发布版。失败时返回非零退出码。设置进程变量 `ONE_RESUME_CHECK=1` 后测试还会只读查询本机 One 并检查历史中断。
+
+`dist/` 只保留最新的单文件程序。`target/` 是 Cargo 构建目录，校验通过后可按需清理，下次构建会重新生成。两个目录均不提交 Git。
 
 [数据说明](docs/one.md) · [进度与验证](ROADMAP.md)
+
+## 许可证
+
+本项目采用 [MIT License](LICENSE)。

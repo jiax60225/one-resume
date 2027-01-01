@@ -8,4 +8,5 @@
 .tmp/
 .claude/settings.local.json
 /target/
+/dist/
 *.pdb
