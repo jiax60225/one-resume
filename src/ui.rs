@@ -49,6 +49,7 @@ pub(super) struct App {
     pub(super) offset: usize,
     pub(super) online: bool,
     pub(super) settings_error: bool,
+    save_error: Option<&'static str>,
     pub(super) scale: i32,
     attention: HashSet<String>,
     feedback: Option<(Instant, bool)>,
@@ -179,19 +180,84 @@ impl App {
                 .max(64)
     }
     pub(super) fn change(&mut self, f: impl FnOnce(&mut Settings)) {
+        self.change_with(f, Settings::save)
+    }
+    fn change_with(
+        &mut self,
+        f: impl FnOnce(&mut Settings),
+        save: impl FnOnce(&Settings) -> std::io::Result<()>,
+    ) {
         if self.settings_error {
             return;
         }
         let mut s = self.prefs.clone();
         f(&mut s);
-        if s.save().is_ok() {
-            self.prefs = s;
-            crate::engine::update(&self.prefs);
-            self.order()
-        } else {
-            self.settings_error = true
+        // Only reductions in authorization may take effect before a successful save.
+        let stopping = (s.paused || !self.prefs.paused)
+            && s.enabled.is_subset(&self.prefs.enabled)
+            && s.automatic.is_subset(&self.prefs.automatic)
+            && (s.paused != self.prefs.paused
+                || s.enabled != self.prefs.enabled
+                || s.automatic != self.prefs.automatic);
+        if stopping {
+            self.apply_settings(s.clone());
+        }
+        if save(&s).is_err() {
+            if stopping {
+                self.save_error = Some("本次已停用，重启后可能恢复");
+            } else if self.save_error.is_none() {
+                self.save_error = Some("保存失败，设置未更改");
+            }
+            return;
+        }
+        self.save_error = None;
+        if !stopping {
+            self.apply_settings(s);
         }
     }
+    fn apply_settings(&mut self, s: Settings) {
+        self.prefs = s;
+        crate::engine::update(&self.prefs);
+        self.order()
+    }
+}
+#[test]
+fn failed_save_only_allows_stopping() {
+    let mut a = App::default();
+    let fail = |_: &Settings| Err(std::io::ErrorKind::PermissionDenied.into());
+    a.prefs.enabled.insert("a".into());
+    a.prefs.automatic.insert("a".into());
+    a.change_with(|s| s.dark = true, fail);
+    assert!(!a.prefs.dark);
+    a.change_with(
+        |s| s.paused = true,
+        |s| {
+            assert!(s.paused);
+            fail(s)
+        },
+    );
+    assert!(a.prefs.paused);
+    a.change_with(|s| s.paused = false, fail);
+    assert!(a.prefs.paused);
+    a.change_with(
+        |s| {
+            s.enabled.clear();
+            s.automatic.clear();
+        },
+        fail,
+    );
+    assert!(a.prefs.enabled.is_empty() && a.prefs.automatic.is_empty());
+    a.change_with(
+        |s| {
+            s.enabled.insert("b".into());
+            s.automatic.insert("b".into());
+        },
+        fail,
+    );
+    assert!(a.prefs.enabled.is_empty() && a.prefs.automatic.is_empty());
+    assert!(a.save_error.is_some());
+    a.change_with(|s| s.paused = false, |_| Ok(()));
+    assert!(!a.prefs.paused && a.save_error.is_none());
 }
 #[test]
 fn newest_visible_session_is_previewed() {
@@ -406,12 +472,26 @@ impl Canvas {
         let h = a.height();
         let card = if self.2 { 0x36291f } else { WHITE };
         self.rect(0, 0, W, h, 0, if self.2 { 0x241a13 } else { 0xfbf8f6 });
-        self.rect(18, 13, 28, 28, 8, BLUE);
-        self.text(25, 14, 21, "\u{e000}\u{e768}", 15, WHITE, false);
+        let size = self.px(28);
+        let icon = crate::app_icon(size);
+        if !icon.is_null() {
+            DrawIconEx(
+                self.0,
+                self.px(18),
+                self.px(13),
+                icon,
+                size,
+                size,
+                0,
+                std::ptr::null_mut(),
+                DI_NORMAL,
+            );
+            DestroyIcon(icon);
+        }
         self.text(55, 13, 220, "One Resume", 18, INK, true);
         self.text(326, 14, 26, "\u{e000}\u{e713}", 16, MUTED, false);
         self.text(369, 14, 24, "\u{e000}\u{e8bb}", 14, MUTED, false);
-        let dot = if a.settings_error || !a.online {
+        let dot = if a.settings_error || a.save_error.is_some() || !a.online {
             0x356cca
         } else if a.prefs.paused {
             0xc6bbb2
@@ -425,6 +505,8 @@ impl Canvas {
             258,
             if a.settings_error {
                 "设置读写失败，请检查配置"
+            } else if let Some(reason) = a.save_error {
+                reason
             } else if !a.online {
                 "One 数据库不可用"
             } else if a.prefs.paused {

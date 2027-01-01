@@ -23,7 +23,7 @@ pub struct Target {
     pub id: String,
     pub native: String,
     log: String,
-    turn: String,
+    pub(super) turn: String,
     due: u64,
 }
 impl Target {
@@ -74,6 +74,25 @@ struct Shared {
     settings: Settings,
     notes: Notes,
     request: Option<(Target, Instant)>,
+    failed_session: Option<String>,
+}
+const CHECK_FAILED: &str = "核对失败，未发送";
+impl Shared {
+    fn publish(&mut self, mut output: Notes, checked: Option<&Target>) {
+        if let Some(target) = checked {
+            if matches!(output.get(&target.id), Some(Notice::Text(CHECK_FAILED))) {
+                // Keep the failure until the panel is visible, even after a successful scan.
+                self.failed_session = Some(target.native.clone());
+            }
+        }
+        if let Some((target, _)) = &self.request {
+            output.insert(target.id.clone(), Notice::Text("正在核对"));
+        }
+        self.notes = output;
+    }
+}
+pub fn take_failure() -> Option<String> {
+    SHARED.lock().unwrap().failed_session.take()
 }
 static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(Default::default);
 pub fn update(s: &Settings) {
@@ -148,14 +167,17 @@ pub fn start(s: &Settings) {
                     }
                     entries = next;
                 } else {
-                    output = notes()
+                    output = notes();
+                    if let Some((target, _)) = &request {
+                        output.insert(target.id.clone(), Notice::Text(CHECK_FAILED));
+                    }
                 }
             }
             previous = prefs;
             {
                 let mut v = SHARED.lock().unwrap();
                 if epoch == v.epoch {
-                    v.notes = output
+                    v.publish(output, request.as_ref().map(|(target, _)| target));
                 }
             }
             thread::sleep(Duration::from_secs(2));
@@ -177,17 +199,18 @@ fn root() -> Result<PathBuf, Reason> {
         .canonicalize()
         .map_err(|_| "无会话目录")
 }
+fn can_resume(s: &Session) -> bool {
+    matches!(s.status.as_str(), "idle" | "error")
+}
 fn ready(list: &[Project], s: &Session, path: &str) -> bool {
     let mut matches = list
         .iter()
         .flat_map(|p| p.sessions.iter().map(move |x| (&p.path, x)))
         .filter(|(_, x)| x.native == s.native);
-    matches.next().is_some_and(|(dir, x)| {
-        dir == path
-            && x.id == s.id
-            && x.log == s.log
-            && matches!(x.status.as_str(), "idle" | "error" | "thinking")
-    }) && matches.next().is_none()
+    matches
+        .next()
+        .is_some_and(|(dir, x)| dir == path && x.id == s.id && x.log == s.log && can_resume(x))
+        && matches.next().is_none()
 }
 fn manual_needed(automatic: bool, live: bool, time: u64, due: u64) -> bool {
     !automatic || !live || time.saturating_sub(due) > 300
@@ -248,10 +271,10 @@ fn step(
         return Ok(Notice::Wait(due, auto));
     }
     let manual = manual_needed(prefs.automatic.contains(path), trace.quota, t, due);
+    if !can_resume(s) {
+        return Err("请核对会话状态");
+    }
     if manual {
-        if !matches!(s.status.as_str(), "idle" | "error") {
-            return Err("请核对会话状态");
-        }
         let target = Target::new(s, path, &trace.turn, due);
         if !approved(&target, request) {
             return Ok(Notice::Manual(target));
@@ -280,14 +303,14 @@ fn step(
         _ => return Err("旧记录不可读"),
     }
     let exe = executable().ok_or("未找到 Codex")?;
-    let current = one::read().map_err(|_| "One 不可用")?;
-    if !ready(&current, s, path)
-        || (manual
-            && !current
-                .iter()
-                .flat_map(|p| &p.sessions)
-                .any(|x| x.id == s.id && matches!(x.status.as_str(), "idle" | "error")))
-    {
+    let current = one::read().map_err(|_| {
+        if manual {
+            CHECK_FAILED
+        } else {
+            "One 不可用"
+        }
+    })?;
+    if !ready(&current, s, path) {
         return Err("绑定待核对");
     }
     let turn = trace.turn.clone();
@@ -455,6 +478,58 @@ mod tests {
             }
         }
         println!("historical due: {available}, monitored: {selected}");
+    }
+    #[test]
+    fn final_status_blocks_busy_session_even_with_stale_log() {
+        let s = Session {
+            status: "idle".into(),
+            ..Default::default()
+        };
+        let mut list = [Project {
+            path: "a".into(),
+            sessions: vec![s.clone()],
+        }];
+        for status in [
+            "idle",
+            "error",
+            "starting",
+            "thinking",
+            "tool_running",
+            "waiting_approval",
+            "waiting_input",
+            "closed",
+            "unknown",
+            "running",
+            "",
+        ] {
+            list[0].sessions[0].status = status.into();
+            assert_eq!(
+                ready(&list, &s, "a"),
+                matches!(status, "idle" | "error"),
+                "{status}"
+            );
+        }
+    }
+    #[test]
+    fn read_failure_survives_refresh_without_retry() {
+        let mut v = Shared::default();
+        let s = Session {
+            id: "s".into(),
+            native: "n".into(),
+            ..Default::default()
+        };
+        let target = Target::new(&s, "a", "turn", 123);
+        v.request = Some((target.clone(), Instant::now()));
+        let (request, _) = v.request.take().unwrap();
+        v.publish(
+            Notes::from([(s.id.clone(), Notice::Text(CHECK_FAILED))]),
+            Some(&request),
+        );
+        assert!(matches!(v.notes.get("s"), Some(Notice::Text(CHECK_FAILED))));
+        v.publish(Notes::from([(s.id, Notice::Manual(target.clone()))]), None);
+        assert!(!approved(&target, v.request.as_ref()));
+        assert_eq!(v.failed_session.take().as_deref(), Some("n"));
+        assert!(v.failed_session.is_none());
     }
     #[test]
     fn exact_binding() {

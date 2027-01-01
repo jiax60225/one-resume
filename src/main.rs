@@ -271,7 +271,9 @@ unsafe fn click(hwnd: HWND, x: i32, y: i32) {
         }
     }
     if let Some((target, caption)) = manual {
-        if confirm::show(hwnd, &caption, &target.path, &target.native) && !engine::request(target) {
+        if confirm::show(hwnd, &caption, &target.path, &target.native, &target.turn)
+            && !engine::request(target)
+        {
             MessageBoxW(
                 hwnd,
                 windows_sys::w!("会话已变更或有请求正在处理，请刷新后核对。"),
@@ -282,6 +284,16 @@ unsafe fn click(hwnd: HWND, x: i32, y: i32) {
     }
     layout(hwnd);
 }
+unsafe fn app_icon(size: i32) -> HICON {
+    LoadImageW(
+        GetModuleHandleW(null()),
+        1usize as _,
+        IMAGE_ICON,
+        size,
+        size,
+        LR_DEFAULTCOLOR,
+    )
+}
 unsafe fn tray(hwnd: HWND, op: u32) -> bool {
     let mut data: NOTIFYICONDATAW = zeroed();
     data.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
@@ -289,28 +301,12 @@ unsafe fn tray(hwnd: HWND, op: u32) -> bool {
     data.uID = 1;
     data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     data.uCallbackMessage = TRAY;
-    let mut pixels = [0u32; 32 * 32];
-    for (i, pixel) in pixels.iter_mut().enumerate() {
-        let x = (i % 32) as i32 - 16;
-        let y = (i / 32) as i32 - 16;
-        if x * x + y * y <= 240 {
-            *pixel = if x >= -5 && x + 2 * y.abs() <= 9 {
-                0xffffffff
-            } else {
-                0xff1967d8
-            };
-        }
-    }
-    data.hIcon = CreateIcon(
-        null_mut(),
-        32,
-        32,
-        1,
-        32,
-        [0u8; 128].as_ptr(),
-        pixels.as_ptr().cast(),
-    );
-    let tip = wide("One Resume · Codex");
+    data.hIcon = app_icon(GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForWindow(hwnd)));
+    let tip = wide(concat!(
+        "One Resume ",
+        env!("CARGO_PKG_VERSION"),
+        " · Codex"
+    ));
     data.szTip[..tip.len()].copy_from_slice(&tip);
     let result = Shell_NotifyIconW(op, &data) != 0;
     DestroyIcon(data.hIcon);
@@ -361,6 +357,17 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             if w == 2 {
                 if IsWindowVisible(hwnd) != 0 {
                     InvalidateRect(hwnd, null(), 0);
+                    if let Some(id) = engine::take_failure() {
+                        let message = format!(
+                            "无法读取 One，未发送续跑指令。请恢复连接后重试。\n\n会话 ID：{id}"
+                        );
+                        MessageBoxW(
+                            hwnd,
+                            wide(&message).as_ptr(),
+                            windows_sys::w!("核对失败"),
+                            MB_ICONWARNING,
+                        );
+                    }
                 }
                 return 0;
             }
@@ -407,6 +414,7 @@ fn main() {
         let instance = GetModuleHandleW(null());
         let mut wc: WNDCLASSW = zeroed();
         wc.hInstance = instance;
+        wc.hIcon = LoadIconW(instance, 1usize as _);
         wc.lpszClassName = class;
         wc.lpfnWndProc = Some(procedure);
         wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);

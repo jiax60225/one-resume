@@ -12,11 +12,18 @@ struct Details<'a> {
     caption: &'a str,
     path: &'a str,
     session: &'a str,
+    turn: &'a str,
     font: HFONT,
     heading: HFONT,
 }
 
-pub(super) unsafe fn show(owner: HWND, caption: &str, path: &str, session: &str) -> bool {
+pub(super) unsafe fn show(
+    owner: HWND,
+    caption: &str,
+    path: &str,
+    session: &str,
+    turn: &str,
+) -> bool {
     let template = Template {
         header: DLGTEMPLATE {
             style: WS_POPUP | WS_CAPTION | WS_SYSMENU | (DS_MODALFRAME | DS_CENTER) as u32,
@@ -33,6 +40,7 @@ pub(super) unsafe fn show(owner: HWND, caption: &str, path: &str, session: &str)
         caption,
         path,
         session,
+        turn,
         font: null_mut(),
         heading: null_mut(),
     };
@@ -59,7 +67,7 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                 left: 0,
                 top: 0,
                 right: px(460),
-                bottom: px(240),
+                bottom: px(266),
             };
             AdjustWindowRectExForDpi(
                 &mut r,
@@ -137,6 +145,7 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                 ("标题", d.caption),
                 ("项目", d.path),
                 ("会话 ID", d.session),
+                ("轮次 ID", d.turn),
             ]
             .into_iter()
             .enumerate()
@@ -156,9 +165,9 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                 );
             }
             label(
-                14,
+                15,
                 24,
-                150,
+                176,
                 412,
                 "本次续跑计入次数上限，不影响项目自动续跑开关。",
                 d.font,
@@ -168,7 +177,7 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                 WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
                 IDCANCEL,
                 244,
-                188,
+                214,
                 88,
                 32,
                 "取消",
@@ -179,7 +188,7 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                 WS_TABSTOP,
                 RESUME,
                 342,
-                188,
+                214,
                 94,
                 32,
                 "立即续跑",
@@ -194,7 +203,7 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             SetTextColor(
                 w as HDC,
                 match id {
-                    11..=13 => MUTED,
+                    11..=14 => MUTED,
                     10 => BLUE,
                     _ => INK,
                 },
@@ -221,7 +230,8 @@ fn preview_dialog() {
             null_mut(),
             "2",
             r"D:\projects\example-agent",
-            "01234567-89ab-4cde-8abc-0123456789ab"
+            "01234567-89ab-4cde-8abc-0123456789ab",
+            "12345678-abcd-4321-8765-0123456789ab"
         ));
     }
 }
