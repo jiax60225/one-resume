@@ -15,6 +15,22 @@ use windows_sys::Win32::{
 };
 mod ui;
 use ui::*;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
+unsafe fn update_hover(hwnd: HWND, point: Option<POINT>) {
+    let changed = app(|a| {
+        let next = point.and_then(|p| a.hover_at(p.x * 96 / a.scale, p.y * 96 / a.scale));
+        let changed = a.hover != next;
+        a.hover = next;
+        changed
+    });
+    if changed {
+        InvalidateRect(hwnd, null(), 0);
+    }
+}
 unsafe fn layout(hwnd: HWND) {
     let (w, h) = app(|a| (W * a.scale / 96, a.height() * a.scale / 96));
     let mut r: RECT = zeroed();
@@ -28,6 +44,11 @@ unsafe fn layout(hwnd: HWND) {
         h,
         SWP_NOACTIVATE,
     );
+    let mut cursor = POINT { x: 0, y: 0 };
+    let inside = GetCursorPos(&mut cursor) != 0
+        && WindowFromPoint(cursor) == hwnd
+        && ScreenToClient(hwnd, &mut cursor) != 0;
+    update_hover(hwnd, inside.then_some(cursor));
     InvalidateRect(hwnd, null(), 0);
 }
 unsafe fn menu(hwnd: HWND) {
@@ -194,9 +215,14 @@ unsafe fn click(hwnd: HWND, x: i32, y: i32) {
         }
         let mut top = HEADER;
         let mut hit = None;
+        let mut pin = None;
         for p in a.rows() {
             let expanded = a.open == p.path;
             if y < top + PROJECT {
+                if pin_hit(x, y - top) {
+                    pin = Some(p.path.clone());
+                    break;
+                }
                 hit = Some((
                     p.path.clone(),
                     expanded,
@@ -232,7 +258,9 @@ unsafe fn click(hwnd: HWND, x: i32, y: i32) {
             }
             top += detail;
         }
-        if let Some((path, expanded, detail, len, toggle)) = hit {
+        if let Some(path) = pin {
+            a.change(|s| s.pinned = (s.pinned.as_ref() != Some(&path)).then_some(path));
+        } else if let Some((path, expanded, detail, len, toggle)) = hit {
             if detail {
                 if x > 300 && len > 2 {
                     a.offset = if a.offset + 2 < len { a.offset + 2 } else { 0 }
@@ -345,6 +373,22 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                 EndPaint(hwnd, &ps);
             }
         }
+        WM_MOUSEMOVE => {
+            TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            });
+            update_hover(
+                hwnd,
+                Some(POINT {
+                    x: l as i16 as i32,
+                    y: (l >> 16) as i16 as i32,
+                }),
+            );
+        }
+        WM_MOUSELEAVE => update_hover(hwnd, None),
         WM_LBUTTONUP => {
             let dpi = app(|a| a.scale);
             click(

@@ -69,6 +69,7 @@ impl Project {
 #[derive(Clone)]
 pub struct Settings {
     pub count: usize,
+    pub pinned: Option<String>,
     pub enabled: BTreeSet<String>,
     pub paused: bool,
     pub automatic: BTreeSet<String>,
@@ -79,6 +80,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             count: 2,
+            pinned: None,
             enabled: BTreeSet::new(),
             paused: false,
             automatic: BTreeSet::new(),
@@ -111,6 +113,10 @@ impl Settings {
             limit: limit as usize,
             dark: v["dark"].as_bool().unwrap_or(false),
             count: count as usize,
+            pinned: v["pinned"]
+                .as_str()
+                .filter(|path| !path.trim().is_empty())
+                .map(str::to_owned),
             paused: v["paused"].as_bool()?,
             automatic,
             enabled,
@@ -132,7 +138,7 @@ impl Settings {
         let tmp = p.with_extension("new");
         fs::write(
             &tmp,
-            json!({"count":self.count,"enabled":self.enabled,"paused":self.paused,"automatic":self.automatic,"limit":self.limit,"dark":self.dark}).to_string(),
+            json!({"count":self.count,"pinned":self.pinned,"enabled":self.enabled,"paused":self.paused,"automatic":self.automatic,"limit":self.limit,"dark":self.dark}).to_string(),
         )?;
         fs::rename(tmp, p)
     }
@@ -141,6 +147,16 @@ impl Settings {
 fn preference_migration() {
     let mut v = json!({"count":2,"enabled":[],"paused":false});
     let old = Settings::parse(&v.to_string()).unwrap();
+    assert!(old.pinned.is_none());
+    for invalid in [json!(null), json!(" "), json!(123)] {
+        v["pinned"] = invalid;
+        assert!(Settings::parse(&v.to_string()).unwrap().pinned.is_none());
+    }
+    v["pinned"] = json!(r"D:\work\demo");
+    assert_eq!(
+        Settings::parse(&v.to_string()).unwrap().pinned.as_deref(),
+        Some(r"D:\work\demo")
+    );
     assert_eq!(old.limit, 1);
     assert!(!old.dark && old.automatic.is_empty());
     v["enabled"] = json!(["a", "b"]);

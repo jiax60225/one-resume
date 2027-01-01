@@ -5,6 +5,11 @@ use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessagin
 pub(super) const W: i32 = 408;
 pub(super) const HEADER: i32 = 88;
 pub(super) const PROJECT: i32 = 64;
+const PIN_X: i32 = 296;
+const PIN_W: i32 = 30;
+pub(super) fn pin_hit(x: i32, y: i32) -> bool {
+    (PIN_X..PIN_X + PIN_W).contains(&x) && (14..42).contains(&y)
+}
 pub(super) const PATH_ROW: i32 = 28;
 pub(super) const SESSION_ROW: i32 = 34;
 pub(super) const FOOTER: i32 = 46;
@@ -51,6 +56,7 @@ pub(super) struct App {
     pub(super) settings_error: bool,
     save_error: Option<&'static str>,
     pub(super) scale: i32,
+    pub(super) hover: Option<(i32, bool)>,
     attention: HashSet<String>,
     feedback: Option<(Instant, bool)>,
 }
@@ -59,6 +65,21 @@ pub(super) fn app<R>(f: impl FnOnce(&mut App) -> R) -> R {
     APP.with(|v| f(&mut v.borrow_mut()))
 }
 impl App {
+    // Card top and whether the pointer is directly over its pin.
+    pub(super) fn hover_at(&self, x: i32, y: i32) -> Option<(i32, bool)> {
+        if !(12..396).contains(&x) {
+            return None;
+        }
+        let mut top = HEADER;
+        for p in self.rows() {
+            let height = PROJECT + self.detail_height(p);
+            if (top..top + height - 8).contains(&y) {
+                return Some((top, pin_hit(x, y - top)));
+            }
+            top += height;
+        }
+        None
+    }
     pub(super) fn refresh(&mut self) {
         match one::read() {
             Ok(list) => {
@@ -134,7 +155,13 @@ impl App {
         self.list.sort_by_key(|p| {
             let priority = p.sessions.iter().map(rank).min().unwrap_or(3);
             let selected = self.prefs.enabled.contains(&p.path);
-            (priority == 3, !selected, priority, p.name().to_lowercase())
+            (
+                self.prefs.pinned.as_ref() != Some(&p.path),
+                priority == 3,
+                !selected,
+                priority,
+                p.name().to_lowercase(),
+            )
         });
     }
     pub(super) fn sessions<'a>(&'a self, p: &'a Project) -> impl Iterator<Item = &'a Session> {
@@ -156,7 +183,11 @@ impl App {
     pub(super) fn rows(&self) -> impl Iterator<Item = &Project> {
         self.list
             .iter()
-            .filter(|p| self.all || self.sessions(p).next().is_some())
+            .filter(|p| {
+                self.all
+                    || self.prefs.pinned.as_ref() == Some(&p.path)
+                    || self.sessions(p).next().is_some()
+            })
             .skip(if self.all { self.page * 5 } else { 0 })
             .take(if self.all { 5 } else { self.prefs.count })
     }
@@ -216,6 +247,9 @@ impl App {
         }
     }
     fn apply_settings(&mut self, s: Settings) {
+        if self.prefs.pinned != s.pinned {
+            self.page = 0;
+        }
         self.prefs = s;
         crate::engine::update(&self.prefs);
         self.order()
@@ -349,6 +383,85 @@ fn refresh_result_expires() {
     assert_eq!(a.refresh_label(), "刷新失败");
     a.feedback = Some((Instant::now() - std::time::Duration::from_secs(4), true));
     assert_eq!(a.refresh_label(), "刷新");
+}
+#[test]
+fn pinned_project_precedes_active_projects_without_changing_monitoring() {
+    let mut a = App::default();
+    let running = r"D:\work\demo";
+    let quiet = r"D:\other\demo";
+    a.list = vec![
+        Project {
+            path: running.into(),
+            sessions: vec![Session {
+                status: "running".into(),
+                ..Default::default()
+            }],
+        },
+        Project {
+            path: quiet.into(),
+            sessions: vec![Session {
+                status: "idle".into(),
+                ..Default::default()
+            }],
+        },
+        Project {
+            path: "empty".into(),
+            ..Default::default()
+        },
+    ];
+    a.prefs.count = 1;
+    a.prefs.enabled.insert(running.into());
+    a.prefs.automatic.insert(running.into());
+    a.page = 1;
+    a.change_with(|s| s.pinned = Some(quiet.into()), |_| Ok(()));
+    assert_eq!(a.page, 0);
+    a.order();
+    assert_eq!(
+        a.rows().map(|p| p.path.as_str()).collect::<Vec<_>>(),
+        [quiet]
+    );
+    assert_eq!(a.prefs.enabled, [running.to_owned()].into());
+    assert_eq!(a.prefs.automatic, a.prefs.enabled);
+    a.change_with(
+        |s| s.pinned = Some("empty".into()),
+        |_| Err(std::io::ErrorKind::PermissionDenied.into()),
+    );
+    assert_eq!(a.rows().next().unwrap().path, quiet);
+    a.change_with(|s| s.pinned = Some("empty".into()), |_| Ok(()));
+    assert_eq!(a.rows().next().unwrap().path, "empty");
+    a.change_with(|s| s.pinned = None, |_| Ok(()));
+    assert_eq!(a.rows().next().unwrap().path, running);
+    assert!(pin_hit(PIN_X, 14));
+    assert!(!pin_hit(340, 28));
+    assert!(!pin_hit(PIN_X, 42));
+}
+#[test]
+fn hover_covers_only_the_card_and_its_pin() {
+    let mut a = App::default();
+    a.all = true;
+    a.list = vec![
+        Project {
+            path: "a".into(),
+            sessions: vec![Session::default()],
+        },
+        Project {
+            path: "b".into(),
+            ..Default::default()
+        },
+    ];
+    let next = HEADER + PROJECT + a.detail_height(&a.list[0]);
+    assert_eq!(a.hover_at(50, HEADER - 1), None);
+    assert_eq!(a.hover_at(50, HEADER + 20), Some((HEADER, false)));
+    assert_eq!(
+        a.hover_at(PIN_X, HEADER + PROJECT + 20),
+        Some((HEADER, false))
+    );
+    assert_eq!(a.hover_at(50, next - 1), None);
+    assert_eq!(a.hover_at(PIN_X, next + 14), Some((next, true)));
+    assert_eq!(a.hover_at(PIN_X + PIN_W, next + 14), Some((next, false)));
+    assert_eq!(a.hover_at(345, next + 20), Some((next, false)));
+    assert_eq!(a.hover_at(397, next + 20), None);
+    assert_eq!(a.hover_at(50, next + PROJECT), None);
 }
 #[test]
 fn list_limit_and_pagination() {
@@ -569,7 +682,48 @@ impl Canvas {
                 MUTED,
                 false,
             );
-            self.text(44, y + 5, 285, p.name(), 16, INK, true);
+            let pinned = a.prefs.pinned.as_ref() == Some(&p.path);
+            let on_pin = a.hover == Some((y, true));
+            let hint = if pinned { "取消置顶" } else { "置顶" };
+            let hint_width = match (on_pin, pinned) {
+                (true, true) => 58,
+                (true, false) => 32,
+                _ => 0,
+            };
+            let text_width = PIN_X - 52 - hint_width;
+            self.text(44, y + 5, text_width, p.name(), 16, INK, true);
+            if pinned || on_pin {
+                self.rect(
+                    PIN_X - hint_width,
+                    y + 14,
+                    PIN_W + hint_width,
+                    28,
+                    7,
+                    0xfff7ef,
+                );
+            }
+            if on_pin {
+                self.text(
+                    PIN_X - hint_width + 8,
+                    y + 15,
+                    hint_width,
+                    hint,
+                    12,
+                    BLUE,
+                    false,
+                );
+            }
+            if pinned || a.hover.is_some_and(|(top, _)| top == y) {
+                self.text(
+                    PIN_X + 7,
+                    y + 15,
+                    22,
+                    "\u{e000}\u{e718}",
+                    16,
+                    if pinned || on_pin { BLUE } else { MUTED },
+                    false,
+                );
+            }
             let active = monitored && !a.prefs.paused;
             let notice = a
                 .sessions(p)
@@ -602,7 +756,7 @@ impl Canvas {
             self.text(
                 44,
                 y + 27,
-                285,
+                text_width,
                 &format!("{status}  ·  {summary}"),
                 13,
                 if active && count > 1 && notice.is_some() {
@@ -638,7 +792,7 @@ impl Canvas {
                     if multiple {
                         self.text(320, y + 2, 66, "下一组", 13, BLUE, false);
                     }
-                    if p.sessions.is_empty() {
+                    if a.sessions(p).next().is_none() {
                         self.text(30, y + 33, 300, "暂无活动会话", 14, MUTED, false);
                     }
                 }
