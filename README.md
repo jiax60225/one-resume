@@ -2,7 +2,7 @@
 
 在 Windows 托盘查看 One 中的 Codex CLI 会话。额度用完后，可查看恢复倒计时，或让任务在额度恢复后自动继续。
 
-**[下载 Windows x64 版（v0.1.0，EXE）](https://github.com/jiax60225/one-resume/releases/download/v0.1.0/OneResume-v0.1.0-windows-x64.exe)** · [最新版本与校验值](https://github.com/jiax60225/one-resume/releases/latest)
+**[下载最新版（Windows x64，EXE）](https://github.com/jiax60225/one-resume/releases/latest/download/OneResume-windows-x64.exe)** · [版本说明与校验值](https://github.com/jiax60225/one-resume/releases/latest) · [历史版本](https://github.com/jiax60225/one-resume/releases)
 
 适用于 Windows 10/11 x64，下载后双击运行，无需安装 Rust。当前版本未签名，Windows 可能提示未知发布者。
 
@@ -28,9 +28,9 @@
 
 **手动续跑** 在仍受监控且未暂停的项目中，点击会话旁的「立即续跑」，核对项目路径、会话 ID 和轮次 ID 后确认。只发送一次，不改变项目开关。
 
-**续跑次数** 当前源码不限制单个会话的累计续跑次数。每次新轮次因额度耗尽中断，都可以在额度恢复后再次续跑。同一轮手动和自动合计最多尝试一次，发送失败也不会重试。
+**续跑次数** 从 v0.1.1 起，单个会话的累计续跑次数不再受限。新轮次因额度耗尽中断后，额度恢复时可以再次续跑。同一轮手动和自动合计最多尝试一次，发送失败也不会重试。
 
-从 v0.1.0 升级后，已开启的项目会保留开关，旧次数上限不再生效。页面顶部的 v0.1.0 下载版仍有每会话次数限制。
+从 v0.1.0 升级时，请先退出旧版，再替换 EXE。已开启的项目会保留开关，旧次数上限不再生效。升级前已中断的任务需手动确认续跑。
 
 ## 常用操作
 
