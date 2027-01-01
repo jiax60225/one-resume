@@ -73,7 +73,6 @@ pub struct Settings {
     pub enabled: BTreeSet<String>,
     pub paused: bool,
     pub automatic: BTreeSet<String>,
-    pub limit: usize,
     pub dark: bool,
 }
 impl Default for Settings {
@@ -84,7 +83,6 @@ impl Default for Settings {
             enabled: BTreeSet::new(),
             paused: false,
             automatic: BTreeSet::new(),
-            limit: 1,
             dark: false,
         }
     }
@@ -94,10 +92,6 @@ impl Settings {
         let v: Value = serde_json::from_str(raw).ok()?;
         let count = v["count"].as_u64()?;
         if !(1..=5).contains(&count) {
-            return None;
-        }
-        let limit = v.get("limit").map_or(Some(1), |n| n.as_u64())?;
-        if !(1..=5).contains(&limit) {
             return None;
         }
         let enabled: BTreeSet<String> = serde_json::from_value(v["enabled"].clone()).ok()?;
@@ -110,7 +104,6 @@ impl Settings {
             return None;
         }
         Some(Self {
-            limit: limit as usize,
             dark: v["dark"].as_bool().unwrap_or(false),
             count: count as usize,
             pinned: v["pinned"]
@@ -138,7 +131,7 @@ impl Settings {
         let tmp = p.with_extension("new");
         fs::write(
             &tmp,
-            json!({"count":self.count,"pinned":self.pinned,"enabled":self.enabled,"paused":self.paused,"automatic":self.automatic,"limit":self.limit,"dark":self.dark}).to_string(),
+            json!({"count":self.count,"pinned":self.pinned,"enabled":self.enabled,"paused":self.paused,"automatic":self.automatic,"dark":self.dark}).to_string(),
         )?;
         fs::rename(tmp, p)
     }
@@ -157,7 +150,6 @@ fn preference_migration() {
         Settings::parse(&v.to_string()).unwrap().pinned.as_deref(),
         Some(r"D:\work\demo")
     );
-    assert_eq!(old.limit, 1);
     assert!(!old.dark && old.automatic.is_empty());
     v["enabled"] = json!(["a", "b"]);
     assert!(Settings::parse(&v.to_string())
@@ -172,16 +164,9 @@ fn preference_migration() {
         .automatic
         .contains("b"));
     v["dark"] = json!(true);
-    for n in [1, 3, 5] {
-        v["limit"] = json!(n);
-        let s = Settings::parse(&v.to_string()).unwrap();
-        assert_eq!(s.limit, n);
-        assert!(s.dark);
-    }
-    for bad in [json!(0), json!(6), json!("2")] {
-        v["limit"] = bad;
-        assert!(Settings::parse(&v.to_string()).is_none());
-    }
+    v["limit"] = json!(1);
+    let migrated = Settings::parse(&v.to_string()).unwrap();
+    assert!(migrated.dark && migrated.automatic.contains("a"));
 }
 #[test]
 fn defaults() {

@@ -69,22 +69,6 @@ unsafe fn menu(hwnd: HWND) {
         counts as usize,
         wide(&format!("默认显示  ·  {n} 个项目")).as_ptr(),
     );
-    let limits = CreatePopupMenu();
-    let limit = app(|a| a.prefs.limit);
-    for i in 1..=5 {
-        AppendMenuW(
-            limits,
-            if limit == i { MF_CHECKED } else { 0 },
-            10 + i,
-            wide(&format!("{i} 次")).as_ptr(),
-        );
-    }
-    AppendMenuW(
-        m,
-        MF_POPUP,
-        limits as usize,
-        wide(&format!("每会话上限  ·  {limit} 次")).as_ptr(),
-    );
     AppendMenuW(m, MF_SEPARATOR, 0, null());
     AppendMenuW(
         m,
@@ -149,23 +133,6 @@ unsafe fn menu(hwnd: HWND) {
                     MB_ICONERROR,
                 );
             }
-        }
-    } else if (11..=15).contains(&id) {
-        let new_limit = (id - 10) as usize;
-        if new_limit <= limit
-            || app(|a| a.prefs.automatic.is_empty())
-            || MessageBoxW(
-                hwnd,
-                wide(&format!(
-                    "提高至 {new_limit} 次会允许已选会话继续尝试，可能消耗额度。确定提高？"
-                ))
-                .as_ptr(),
-                windows_sys::w!("调整自动续跑上限"),
-                MB_YESNO | MB_DEFBUTTON2,
-            ) == IDYES
-        {
-            app(|a| a.change(|s| s.limit = new_limit));
-            layout(hwnd);
         }
     } else if (1..=5).contains(&id) {
         app(|a| {
@@ -281,8 +248,7 @@ unsafe fn click(hwnd: HWND, x: i32, y: i32) {
         }
     });
     if let Some(path) = enable {
-        let limit = app(|a| a.prefs.limit);
-        let text=format!("为项目 {path} 开启自动续跑？\n\n当前及新建的 Codex 会话发生额度中断后，将在额度恢复时继续原任务。可能消耗额度并按原权限修改文件。每会话累计最多 {limit} 次。历史中断需手动续跑。");
+        let text=format!("为项目 {path} 开启自动续跑？\n\n当前及新建的 Codex 会话发生额度中断后，将在额度恢复时继续原任务。可能消耗额度并按原权限修改文件。同一轮最多尝试一次，后续轮次不限次数。历史中断需手动续跑。");
         if MessageBoxW(
             hwnd,
             wide(&text).as_ptr(),

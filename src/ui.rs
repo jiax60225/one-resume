@@ -125,11 +125,7 @@ impl App {
                 Notice::Wait(..)
                 | Notice::Manual(_)
                 | Notice::Text(
-                    "已投递，待确认"
-                    | "请手动确认额度"
-                    | "未确认，请检查"
-                    | "额度待核对"
-                    | "已达续跑上限",
+                    "已投递，待确认" | "请手动确认额度" | "未确认，请检查" | "额度待核对",
                 ) => Some(id),
                 _ => None,
             })
@@ -885,11 +881,11 @@ impl Canvas {
                 "自动续跑 {} 个项目  ·  {}",
                 enabled,
                 if a.prefs.paused {
-                    "已暂停".to_owned()
+                    "已暂停"
                 } else if enabled > 0 {
-                    format!("每会话上限 {} 次", a.prefs.limit)
+                    "每轮最多一次"
                 } else {
-                    "点击开关启用".to_owned()
+                    "点击开关启用"
                 }
             ),
             13,

@@ -97,8 +97,7 @@ pub fn take_failure() -> Option<String> {
 static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(Default::default);
 pub fn update(s: &Settings) {
     let mut v = SHARED.lock().unwrap();
-    if v.settings.limit != s.limit
-        || v.settings.automatic != s.automatic
+    if v.settings.automatic != s.automatic
         || v.settings.paused != s.paused
         || v.settings.enabled != s.enabled
     {
@@ -264,7 +263,7 @@ fn step(
     let due = trace.due.ok_or("请手动确认额度")?;
     let local = PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("无配置目录")?);
     let dir = local.join("OneResume/attempts");
-    next_slot(&dir, &s.native, &trace.turn, prefs.limit)?;
+    let slot = attempt_key(&dir, &s.native, &trace.turn)?;
     let auto = prefs.automatic.contains(path) && trace.quota;
     let t = now();
     if t < due {
@@ -325,7 +324,6 @@ fn step(
     if shared.epoch != epoch {
         return Err("设置已变更");
     }
-    let slot = next_slot(&dir, &s.native, &turn, prefs.limit)?;
     let mut child = once(&dir, &slot, &turn, || {
         Command::new(exe)
             .current_dir(path)
@@ -361,44 +359,42 @@ fn step(
     e.pending = Some((turn, Instant::now(), lock));
     Err("已投递，待确认")
 }
-// v0.2 stored the first reservation under the bare session UUID.
-fn next_slot(dir: &Path, sid: &str, turn: &str, limit: usize) -> Result<String, Reason> {
-    let mut available = None;
-    let mut used = 0;
+fn attempt_key(dir: &Path, sid: &str, turn: &str) -> Result<String, Reason> {
+    if !crate::transcript::uuid(turn) {
+        return Err("轮次 ID 异常");
+    }
+    let key = format!("{sid}.{turn}");
+    if dir.join(&key).try_exists().map_err(|_| "记录不可读")? {
+        return Err("本轮已尝试");
+    }
+    // Older versions stored the turn in sid, sid.2 through sid.5.
     for index in 1..=5 {
         let name = if index == 1 {
             sid.to_owned()
         } else {
             format!("{sid}.{index}")
         };
-        match fs::read_to_string(dir.join(&name)) {
+        match fs::read_to_string(dir.join(name)) {
             Ok(existing) if existing.is_empty() => return Err("记录异常，请检查"),
-            Ok(existing) if existing == turn => return Err("本轮已尝试"),
-            Ok(_) => used += 1,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if available.is_none() {
-                    available = Some(name)
-                }
-            }
+            Ok(existing) if existing.eq_ignore_ascii_case(turn) => return Err("本轮已尝试"),
+            Ok(_) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
             Err(_) => return Err("记录不可读"),
         }
     }
-    if used >= limit {
-        return Err("已达续跑上限");
-    }
-    available.ok_or("已达续跑上限")
+    Ok(key)
 }
-// Failed or ambiguous submissions consume one slot and cannot repeat that turn.
+// Reserve before sending, even if delivery fails or the process exits.
 fn once<T>(
     dir: &Path,
-    sid: &str,
+    key: &str,
     turn: &str,
     send: impl FnOnce() -> std::io::Result<T>,
 ) -> Result<T, Reason> {
     fs::create_dir_all(dir).map_err(|_| "记录不可写")?;
-    let mut f = File::create_new(dir.join(sid)).map_err(|e| {
+    let mut f = File::create_new(dir.join(key)).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
-            "本会话已尝试"
+            "本轮已尝试"
         } else {
             "记录不可写"
         }
@@ -552,7 +548,7 @@ mod tests {
         assert!(!ready(&list, &s, "a"))
     }
     #[test]
-    fn failed_delivery_reserved() {
+    fn attempts_are_per_turn_and_survive_failures() {
         let d = PathBuf::from(".tmp").join(format!(
             "reserve-{}-{}",
             std::process::id(),
@@ -561,21 +557,32 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let result = once::<()>(&d, "sid", "a", || Err(std::io::ErrorKind::TimedOut.into()));
-        assert!(result.is_err());
-        assert_eq!(fs::read_to_string(d.join("sid")).unwrap(), "a");
-        assert_eq!(next_slot(&d, "sid", "a", 5), Err("本轮已尝试"));
-        assert_eq!(next_slot(&d, "sid", "b", 1), Err("已达续跑上限"));
-        let slot = next_slot(&d, "sid", "b", 2).unwrap();
-        once(&d, &slot, "b", || Ok(())).unwrap();
-        assert_eq!(next_slot(&d, "sid", "c", 2), Err("已达续跑上限"));
-        assert_eq!(next_slot(&d, "sid", "b", 5), Err("本轮已尝试"));
-        fs::remove_file(d.join(slot)).unwrap();
-        assert_eq!(
-            once::<()>(&d, "sid", "b", || panic!("replayed")),
-            Err("本会话已尝试")
-        );
-        fs::remove_file(d.join("sid")).unwrap();
+        fs::create_dir_all(&d).unwrap();
+        let turn = |n| format!("00000000-0000-0000-0000-{n:012}");
+        assert_eq!(attempt_key(&d, "sid", "../bad"), Err("轮次 ID 异常"));
+        for (name, n) in [("sid", 1), ("sid.5", 5)] {
+            fs::write(d.join(name), turn(n)).unwrap();
+            assert_eq!(attempt_key(&d, "sid", &turn(n)), Err("本轮已尝试"));
+        }
+        let failed = attempt_key(&d, "sid", &turn(6)).unwrap();
+        assert!(once::<()>(&d, &failed, &turn(6), || Err(
+            std::io::ErrorKind::TimedOut.into()
+        ))
+        .is_err());
+        assert_eq!(attempt_key(&d, "sid", &turn(6)), Err("本轮已尝试"));
+        for n in 7..=14 {
+            let key = attempt_key(&d, "sid", &turn(n)).unwrap();
+            once(&d, &key, &turn(n), || Ok(())).unwrap();
+            assert_eq!(
+                once::<()>(&d, &key, &turn(n), || panic!("replayed")),
+                Err("本轮已尝试")
+            );
+        }
+        assert_eq!(attempt_key(&d, "sid", &turn(7)), Err("本轮已尝试"));
+        assert!(attempt_key(&d, "other", &turn(7)).is_ok());
+        for file in fs::read_dir(&d).unwrap() {
+            fs::remove_file(file.unwrap().path()).unwrap();
+        }
         fs::remove_dir(d).unwrap();
     }
 }

@@ -169,7 +169,7 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                 24,
                 176,
                 412,
-                "本次续跑计入次数上限，不影响项目自动续跑开关。",
+                "本轮最多尝试一次，不影响项目自动续跑开关。",
                 d.font,
             );
             let cancel = add(
