@@ -15,7 +15,8 @@ const SQL:&str="SELECT DISTINCT p.project_path, CASE WHEN t.managed_session_id I
 ,CASE WHEN t.managed_session_id IS NOT NULL THEN s.native_session_id END,
  CASE WHEN t.managed_session_id IS NOT NULL THEN s.transcript_locator END,
  CASE WHEN t.managed_session_id IS NOT NULL THEN task.title END,
- CASE WHEN t.managed_session_id IS NOT NULL THEN COALESCE(NULLIF(s.last_active_at,''),s.created_at) END
+ CASE WHEN t.managed_session_id IS NOT NULL THEN COALESCE(NULLIF(s.last_active_at,''),s.created_at) END,
+ CASE WHEN t.managed_session_id IS NOT NULL THEN p.task_project_id END
 FROM task_projects p JOIN task_sessions s ON s.task_id=p.task_id
 LEFT JOIN tasks task ON task.task_id=s.task_id
 LEFT JOIN terminal_bindings t ON t.task_id=s.task_id AND t.managed_session_id=s.session_id
@@ -24,7 +25,7 @@ WHERE p.is_primary=1 AND p.project_path<>'' AND s.native_agent_type='codex'
 ORDER BY 1 COLLATE NOCASE,2";
 
 unsafe extern "C" fn row(data: Ptr, n: i32, values: *mut Text, _: *mut Text) -> i32 {
-    if n != 7 {
+    if n != 8 {
         return 1;
     }
     let text = |i| {
@@ -50,6 +51,7 @@ unsafe extern "C" fn row(data: Ptr, n: i32, values: *mut Text, _: *mut Text) -> 
     if !id.is_empty() {
         let title = text(5).split_whitespace().collect::<Vec<_>>().join(" ");
         list.last_mut().unwrap().sessions.push(Session {
+            task_project_id: text(7),
             title: if title.is_empty() {
                 "未命名会话".to_owned()
             } else {

@@ -2,6 +2,7 @@ use serde_json::{json, Value};
 use std::{collections::BTreeSet, fs, path::PathBuf};
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Session {
+    pub task_project_id: String,
     pub title: String,
     pub activity: String,
     pub id: String,

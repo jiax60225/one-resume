@@ -1,6 +1,7 @@
 use crate::{
     model::*,
     one,
+    resume_log::{self, Call},
     transcript::{Trace, MESSAGE},
 };
 use std::{
@@ -126,9 +127,14 @@ pub fn request(target: Target) -> bool {
 pub fn start(s: &Settings) {
     update(s);
     thread::spawn(|| {
-        let mut entries = HashMap::new();
+        let mut entries = HashMap::<_, Entry>::new();
+        let mut last_cleanup = None;
         let mut previous = Settings::default();
         loop {
+            resume_log::maintain(&mut last_cleanup);
+            for entry in entries.values_mut() {
+                entry.check_timeout();
+            }
             let (epoch, prefs, request) = {
                 let mut v = SHARED.lock().unwrap();
                 (v.epoch, v.settings.clone(), v.request.take())
@@ -155,9 +161,8 @@ pub fn start(s: &Settings) {
                             {
                                 entry.trace = None;
                             }
-                            let note =
-                                step(&mut entry, s, &p.path, &prefs, epoch, request.as_ref())
-                                    .unwrap_or_else(Notice::Text);
+                            let note = step(&mut entry, s, p, &prefs, epoch, request.as_ref())
+                                .unwrap_or_else(Notice::Text);
                             next.insert(key, entry);
                             if !matches!(note, Notice::Text("")) {
                                 output.insert(s.id.clone(), note);
@@ -186,8 +191,37 @@ pub fn start(s: &Settings) {
 #[derive(Default)]
 struct Entry {
     trace: Option<Trace>,
-    pending: Option<(String, Instant, File)>,
+    pending: Option<Pending>,
+    missing_cli: Option<String>,
     result: Option<Reason>,
+}
+struct Pending {
+    call: Call,
+    start: Instant,
+    _lock: File,
+    failure: std::sync::mpsc::Receiver<Reason>,
+}
+impl Entry {
+    fn finish(&mut self, status: Reason) {
+        if let Some(pending) = self.pending.take() {
+            pending.call.record(status);
+            self.result = Some(status);
+        }
+    }
+    fn check_timeout(&mut self) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.start.elapsed() >= Duration::from_secs(120))
+        {
+            self.finish("未确认，请检查");
+        }
+    }
+}
+impl Drop for Entry {
+    fn drop(&mut self) {
+        self.finish("未确认，监控中断");
+    }
 }
 fn root() -> Result<PathBuf, Reason> {
     let home = env::var_os("CODEX_HOME")
@@ -220,22 +254,16 @@ fn approved(target: &Target, request: Option<&(Target, Instant)>) -> bool {
 fn step(
     e: &mut Entry,
     s: &Session,
-    path: &str,
+    project: &Project,
     prefs: &Settings,
     epoch: u64,
     request: Option<&(Target, Instant)>,
 ) -> Result<Notice, Reason> {
+    let path = project.path.as_str();
     if e.trace.is_none() {
         e.trace = Some(Trace::open(s, path, &root()?)?)
     }
     let trace = e.trace.as_mut().unwrap();
-    if e.pending
-        .as_ref()
-        .is_some_and(|(_, start, _)| start.elapsed() >= Duration::from_secs(120))
-    {
-        e.pending = None;
-        e.result = Some("未确认，请检查");
-    }
     match trace.read(s) {
         Ok(true) => (),
         Ok(false) => return Err("等待日志"),
@@ -246,10 +274,13 @@ fn step(
         }
         Err(reason) => return Err(reason),
     }
-    if let Some((turn, _, _)) = &e.pending {
-        if trace.turn != *turn && trace.receipt {
-            e.result = Some("已确认续跑");
-            e.pending = None
+    if let Some(pending) = &e.pending {
+        if trace.turn != pending.call.turn && trace.receipt {
+            e.finish("已确认续跑");
+            return Err("已确认续跑");
+        } else if let Ok(reason) = pending.failure.try_recv() {
+            e.finish(reason);
+            return Err(reason);
         } else {
             return Err("已投递，待确认");
         }
@@ -301,7 +332,6 @@ fn step(
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
         _ => return Err("旧记录不可读"),
     }
-    let exe = executable().ok_or("未找到 Codex")?;
     let current = one::read().map_err(|_| {
         if manual {
             CHECK_FAILED
@@ -320,11 +350,22 @@ fn step(
     {
         return Err("任务已变更");
     }
+    let exe = executable();
     let shared = SHARED.lock().unwrap();
     if shared.epoch != epoch {
         return Err("设置已变更");
     }
-    let mut child = once(&dir, &slot, &turn, || {
+    let call = Call::new(&local, project, s, &turn, manual);
+    let Some(exe) = exe else {
+        drop(shared);
+        if manual || e.missing_cli.as_ref() != Some(&turn) {
+            call.record("失败，未找到 Codex");
+            e.missing_cli = Some(turn);
+        }
+        return Err("未找到 Codex");
+    };
+    e.missing_cli = None;
+    let child = once(&dir, &slot, &turn, || {
         Command::new(exe)
             .current_dir(path)
             .args([
@@ -340,12 +381,28 @@ fn step(
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-    })?;
+    });
     drop(shared);
+    let mut child = match child {
+        Ok(child) => child,
+        Err(reason) => {
+            if reason == "投递失败，请检查" {
+                call.record("失败，无法启动 Codex");
+            }
+            return Err(reason);
+        }
+    };
     let start = Instant::now();
+    call.record("已调用，待确认");
+    let (tx, failure) = std::sync::mpsc::channel();
     thread::spawn(move || loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => {
+                if !status.success() {
+                    let _ = tx.send("投递失败，Codex 异常退出");
+                }
+                break;
+            }
             Ok(None) if start.elapsed() < Duration::from_secs(45) => {
                 thread::sleep(Duration::from_millis(250))
             }
@@ -356,7 +413,12 @@ fn step(
             }
         }
     });
-    e.pending = Some((turn, Instant::now(), lock));
+    e.pending = Some(Pending {
+        call,
+        start,
+        _lock: lock,
+        failure,
+    });
     Err("已投递，待确认")
 }
 fn attempt_key(dir: &Path, sid: &str, turn: &str) -> Result<String, Reason> {
@@ -418,6 +480,36 @@ fn executable() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pending_timeout_logs_once_and_never_claims_success() {
+        let d = PathBuf::from(".tmp").join(format!("pending-{}-{}", std::process::id(), now()));
+        fs::create_dir_all(&d).unwrap();
+        let call = Call::new(&d, &Project::default(), &Session::default(), "turn", true);
+        let mut entry = Entry::default();
+        entry.pending = Some(Pending {
+            call,
+            start: Instant::now(),
+            _lock: File::create_new(d.join("test.lock")).unwrap(),
+            failure: std::sync::mpsc::channel().1,
+        });
+        entry.check_timeout();
+        assert!(!d.join("OneResume").exists());
+        entry.pending.as_mut().unwrap().start -= Duration::from_secs(120);
+        entry.check_timeout();
+        entry.check_timeout();
+        assert_eq!(entry.result, Some("未确认，请检查"));
+        drop(entry);
+        let logs = d.join("OneResume/logs");
+        let file = fs::read_dir(&logs).unwrap().next().unwrap().unwrap().path();
+        let text = fs::read_to_string(&file).unwrap();
+        assert_eq!(text.lines().count(), 1);
+        assert!(text.contains("[手动]") && text.contains("未确认"));
+        fs::remove_file(file).unwrap();
+        fs::remove_file(d.join("test.lock")).unwrap();
+        fs::remove_dir(logs).unwrap();
+        fs::remove_dir(d.join("OneResume")).unwrap();
+        fs::remove_dir(d).unwrap();
+    }
     #[test]
     fn manual_only_for_missed_or_unarmed_turns() {
         assert!(!manual_needed(true, true, 1300, 1000));

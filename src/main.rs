@@ -3,6 +3,7 @@ mod confirm;
 mod engine;
 mod model;
 mod one;
+mod resume_log;
 mod startup;
 mod transcript;
 use model::*;
@@ -92,6 +93,8 @@ unsafe fn menu(hwnd: HWND) {
         },
     );
     AppendMenuW(m, MF_SEPARATOR, 0, null());
+    AppendMenuW(m, 0, 7, windows_sys::w!("打开日志目录"));
+    AppendMenuW(m, MF_SEPARATOR, 0, null());
     AppendMenuW(m, 0, 6, windows_sys::w!("退出 One Resume"));
     let mut p: POINT = zeroed();
     GetCursorPos(&mut p);
@@ -108,6 +111,15 @@ unsafe fn menu(hwnd: HWND) {
     DestroyMenu(m);
     if id == 6 {
         DestroyWindow(hwnd);
+    } else if id == 7 {
+        if resume_log::open_dir().is_err() {
+            MessageBoxW(
+                hwnd,
+                windows_sys::w!("无法打开续跑日志目录，请检查文件夹权限。"),
+                windows_sys::w!("One Resume"),
+                MB_ICONERROR,
+            );
+        }
     } else if id == 8 {
         app(|a| a.change(|s| s.dark = !s.dark));
         layout(hwnd);
